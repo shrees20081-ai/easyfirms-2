@@ -238,7 +238,7 @@ export async function verifyBrevoCredentials(opts: {
     if (!key || key.length < 12) {
       return {
         ok: false,
-        note: 'Enter a valid Brevo API v3 key (from Brevo Dashboard -> SMTP & API -> API Keys, starts with xkeysib-).',
+        note: 'Enter a valid Brevo API v3 key from Brevo Dashboard -> SMTP & API -> API Keys.',
       };
     }
     try {

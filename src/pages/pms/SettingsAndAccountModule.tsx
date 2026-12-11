@@ -3239,7 +3239,7 @@ export function AccountIntegrationsPage() {
                 required
                 value={trigisForm.accessKeyId}
                 onChange={(e) => setTrigisForm({ ...trigisForm, accessKeyId: e.target.value })}
-                placeholder={activeProvider === 'Cloudflare R2' ? 'R2 Access Key ID' : 'tid_...'}
+                placeholder={activeProvider === 'Cloudflare R2' ? 'R2 Access Key ID' : 'Tigris Access Key ID'}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-transparent font-mono"
               />
             </div>
@@ -3250,7 +3250,7 @@ export function AccountIntegrationsPage() {
                 required
                 value={trigisForm.secretAccessKey}
                 onChange={(e) => setTrigisForm({ ...trigisForm, secretAccessKey: e.target.value })}
-                placeholder={activeProvider === 'Cloudflare R2' ? 'R2 Secret Access Key' : 'tsec_...'}
+                placeholder={activeProvider === 'Cloudflare R2' ? 'R2 Secret Access Key' : 'Tigris Secret Access Key'}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-transparent font-mono"
               />
             </div>
@@ -3417,7 +3417,7 @@ export function AccountIntegrationsPage() {
                 required
                 value={d1Form.apiToken}
                 onChange={(e) => setD1Form({ ...d1Form, apiToken: e.target.value })}
-                placeholder="cfut_... or Cloudflare D1 scoped API Token"
+                placeholder="Cloudflare D1 scoped API Token"
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-transparent font-mono"
               />
             </div>
@@ -3544,13 +3544,13 @@ export function AccountIntegrationsPage() {
             </div>
             {(brevoForm.mode === 'api' || brevoForm.mode === 'both') && (
               <div>
-                <label className="block font-medium mb-1">Brevo API Key (xkeysib-...) *</label>
+                <label className="block font-medium mb-1">Brevo API Key (v3) *</label>
                 <input
                   required
                   type="password"
                   value={brevoForm.apiKey}
                   onChange={(e) => setBrevoForm({ ...brevoForm, apiKey: e.target.value })}
-                  placeholder="xkeysib-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                  placeholder="Enter your Brevo API v3 key"
                   className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-transparent font-mono"
                 />
               </div>
@@ -4096,7 +4096,7 @@ export function AccountIntegrationsPage() {
                 type="password"
                 value={netlifyForm.authToken}
                 onChange={(e) => setNetlifyForm({ ...netlifyForm, authToken: e.target.value })}
-                placeholder="nfp_..."
+                placeholder="Netlify Personal Access Token"
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-lg bg-transparent font-mono"
               />
             </div>

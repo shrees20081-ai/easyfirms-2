@@ -781,17 +781,43 @@ export async function pushVariablesToNetlify(
     return { ok: false, syncedCount: 0, syncedKeys: [], deployTriggered: false, error: msg };
   }
 
-  const cleanEntries = Object.entries(variables).filter(
-    ([k, v]) =>
-      !k.startsWith('RAILWAY_') &&
-      !k.startsWith('RENDER_') &&
-      !k.startsWith('NETLIFY_') &&
-      k !== 'SITE_ID' &&
-      k !== 'ACCOUNT_ID' &&
-      k !== 'URL' &&
-      k !== 'DEPLOY_PRIME_URL' &&
-      Boolean(String(v || '').trim())
-  );
+  const STATIC_PUBLIC_DEFAULTS: Record<string, string> = {
+    TRIGIS_ENDPOINT: 'https://t3.storage.dev',
+    TRIGIS_REGION: 'auto',
+    TRIGIS_CAPACITY_MB: '0',
+    R2_CAPACITY_MB: '0',
+    CLOUDFLARE_D1_CAPACITY_MB: '500',
+    FAMGATEWAY_BASE_URL: 'https://famgateway.in',
+    RICHAUTOMATE_BASE_URL: 'https://richautomate.in/api/v1',
+    BREVO_SMTP_HOST: 'smtp-relay.brevo.com',
+    BREVO_SMTP_PORT: '587',
+    BREVO_SENDER_NAME: 'EASYFIRMS',
+    STRICT_CLOUD_PERSISTENCE: 'false',
+  };
+
+  const cleanEntries = Object.entries(variables).filter(([k, v]) => {
+    const cleanVal = String(v || '').trim();
+    if (!cleanVal) return false;
+    if (
+      k.startsWith('RAILWAY_') ||
+      k.startsWith('RENDER_') ||
+      k.startsWith('NETLIFY_') ||
+      k.startsWith('SECRETS_SCAN_') ||
+      k === 'SITE_ID' ||
+      k === 'ACCOUNT_ID' ||
+      k === 'URL' ||
+      k === 'DEPLOY_PRIME_URL' ||
+      k === 'BUN_VERSION' ||
+      k === 'NODE_VERSION' ||
+      k === 'NPM_FLAGS'
+    ) {
+      return false;
+    }
+    if (STATIC_PUBLIC_DEFAULTS[k] && STATIC_PUBLIC_DEFAULTS[k] === cleanVal) {
+      return false;
+    }
+    return true;
+  });
   if (cleanEntries.length === 0) {
     return {
       ok: false,
