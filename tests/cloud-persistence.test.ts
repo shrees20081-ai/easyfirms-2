@@ -11,7 +11,8 @@ process.env.STRICT_CLOUD_PERSISTENCE = 'true';
 import crypto from 'node:crypto';
 import { db, initDatabase, resetEphemeralDatabase } from '../server/db';
 import { ensureDemoWorkspace } from '../server/seed';
-import { decryptSensitive, encryptSensitive, getSessionSecret, hashToken } from '../server/crypto';
+import { decryptSensitive, encryptSensitive, getSessionSecret, hashToken, issueSignedSessionToken } from '../server/crypto';
+import { authenticateToken } from '../server/middleware';
 import {
   commitCloudDatabaseSnapshot,
   getCloudPersistenceStatus,
@@ -978,6 +979,39 @@ async function run() {
     assert.equal(normalizeBaseEndpointForBucket('https://storage.dev', DEFAULT_TRIGIS_ENDPOINT, 'easyfirm-6'), 'https://t3.storage.dev');
     assert.equal(normalizeBaseEndpointForBucket('https://easyfirm-6.storage.dev', DEFAULT_TRIGIS_ENDPOINT, 'easyfirm-6'), 'https://t3.storage.dev');
     assert.equal(normalizeBaseEndpointForBucket('https://easyfirm-6.t3.storage.dev', DEFAULT_TRIGIS_ENDPOINT, 'easyfirm-6'), 'https://t3.storage.dev');
+
+    // 18. Cross-container signed ef2 session verifies immediately without waiting for DB snapshot replication & honors logout revocation
+    const signedCrossToken = issueSignedSessionToken({
+      sid: 'ses_cross_18',
+      uid: 'user_demo_shree',
+      fid: 'firm_demo_shree',
+      iat: Date.now(),
+      exp: Date.now() + 3600_000,
+      sa: 0,
+    });
+    // Ensure session is NOT yet in local sessions table
+    db.prepare("DELETE FROM sessions WHERE id = 'ses_cross_18'").run();
+    const verifiedCrossCtx = authenticateToken(signedCrossToken);
+    assert.ok(verifiedCrossCtx && verifiedCrossCtx.userId === 'user_demo_shree', 'Signed ef2 session must verify cleanly across containers before snapshot sync');
+    // Calling logout via HTTP invalidates both DB session and ef2 signed token
+    const logoutCrossRes = (await netlifyApiHandler(
+      {
+        path: '/.netlify/functions/api/v1/auth/logout',
+        httpMethod: 'POST',
+        blobs: blobsHeader,
+        headers: {
+          host: 'easyfirms.netlify.app',
+          authorization: `Bearer ${signedCrossToken}`,
+          'x-nf-site-id': 'site-easyfirms-001',
+        },
+        queryStringParameters: {},
+        body: '{}',
+        isBase64Encoded: false,
+      },
+      { callbackWaitsForEmptyEventLoop: true }
+    )) as { statusCode: number; body: string };
+    assert.equal(logoutCrossRes.statusCode, 200);
+    assert.equal(authenticateToken(signedCrossToken), null, 'Revoked ef2 session must be rejected after logout');
 
     console.log('ALL ZERO-LOCAL CLOUD PERSISTENCE, NETLIFY BLOBS & HYDRATION TESTS PASSED!');
   } finally {

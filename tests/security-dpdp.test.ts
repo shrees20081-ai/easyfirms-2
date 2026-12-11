@@ -9,7 +9,7 @@ process.env.NODE_ENV = 'test';
 
 const { server } = await import('../server');
 const { db, uid, initDatabase } = await import('../server/db');
-const { hashToken } = await import('../server/crypto');
+const { hashTokenDeterministic } = await import('../server/crypto');
 const { ensureDemoWorkspace } = await import('../server/seed');
 const { ensureDemoBooksWorkspace, initBooksDatabase } = await import('../server/booksDb');
 const { assertSafePublicHttpsUrl, buildContentDisposition, neutralizeSpreadsheetFormula } = await import('../server/security');
@@ -86,7 +86,7 @@ function createTempSuperAdminSession(): { token: string; sessionId: string; user
     sessionId,
     userId,
     'firm_demo_shree',
-    hashToken(rawToken),
+    hashTokenDeterministic(rawToken),
     expiresAt
   );
   return { token: rawToken, sessionId, userId };

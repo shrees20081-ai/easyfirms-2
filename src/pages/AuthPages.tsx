@@ -61,9 +61,9 @@ export function LoginPage() {
       if (result.isSuperAdmin) {
         const superAdminDest =
           redirectTarget && redirectTarget.startsWith('/account') ? redirectTarget : '/account/integrations';
-        navigate(superAdminDest);
+        navigate(superAdminDest, { replace: true });
       } else {
-        navigate(redirectTarget || '/pms/dashboard');
+        navigate(redirectTarget || '/pms/dashboard', { replace: true });
       }
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : 'Sign in failed';
@@ -99,7 +99,7 @@ export function LoginPage() {
       setSuperAdminConfigured(true);
       setClaimMode(false);
       notify('Password saved and signed in.');
-      navigate('/account/integrations');
+      navigate('/account/integrations', { replace: true });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Account setup failed', 'error');
     } finally {

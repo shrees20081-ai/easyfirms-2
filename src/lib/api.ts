@@ -72,9 +72,11 @@ export function resolveWebSocketUrlWithTicket(ticket: string): string {
 
 // Held strictly in JS memory (never written to web storage; HttpOnly cookie restores sessions on reload)
 let memoryToken: string | null = null;
+let memoryTokenIssuedAt = 0;
 
 export function setAuthToken(token: string | null) {
   memoryToken = token;
+  memoryTokenIssuedAt = token ? Date.now() : 0;
 }
 
 export function getAuthToken(): string | null {
@@ -90,12 +92,13 @@ export async function fetchWsTicket(): Promise<string | null> {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, isFormData = false): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, isFormData = false, retryOn401 = true): Promise<T> {
+  const tokenSnapshot = memoryToken;
   const headers: Record<string, string> = {
     'X-Requested-With': 'EASYFIRMS-SPA',
   };
-  if (memoryToken) {
-    headers['Authorization'] = `Bearer ${memoryToken}`;
+  if (tokenSnapshot) {
+    headers['Authorization'] = `Bearer ${tokenSnapshot}`;
   }
   if (!isFormData && body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -115,6 +118,23 @@ async function request<T>(method: string, path: string, body?: unknown, isFormDa
 
   const contentType = res.headers.get('content-type') || '';
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      retryOn401 &&
+      !isFormData &&
+      tokenSnapshot &&
+      memoryToken === tokenSnapshot &&
+      !path.includes('/auth/login') &&
+      !path.includes('/auth/register') &&
+      !path.includes('/auth/demo-login') &&
+      !path.includes('/auth/me')
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (memoryToken === tokenSnapshot) {
+        return request<T>(method, path, body, isFormData, false);
+      }
+    }
+
     let msg = `Request failed (${res.status})`;
     if (contentType.includes('application/json')) {
       const err = await res.json().catch(() => ({}));
@@ -126,9 +146,14 @@ async function request<T>(method: string, path: string, body?: unknown, isFormDa
       !path.includes('/auth/register') &&
       !path.includes('/auth/demo-login')
     ) {
-      setAuthToken(null);
-      if (typeof window !== 'undefined' && !path.includes('/auth/me')) {
-        window.dispatchEvent(new CustomEvent('easyfirms:unauthorized', { detail: msg }));
+      // Ignore delayed 401s if a fresher login token was issued after this request started
+      const tokenChangedSinceStart = Boolean(memoryToken && memoryToken !== tokenSnapshot);
+      const justAuthenticated = memoryTokenIssuedAt > 0 && Date.now() - memoryTokenIssuedAt < 1500 && !tokenSnapshot;
+      if (!tokenChangedSinceStart && !justAuthenticated) {
+        setAuthToken(null);
+        if (typeof window !== 'undefined' && !path.includes('/auth/me')) {
+          window.dispatchEvent(new CustomEvent('easyfirms:unauthorized', { detail: msg }));
+        }
       }
     }
     throw new Error(msg);

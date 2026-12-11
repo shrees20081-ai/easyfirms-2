@@ -129,6 +129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionExpiresAtMsRef = useRef<number | null>(null);
   const lastActivityAtRef = useRef<number>(Date.now());
   const lastKeepaliveAtRef = useRef<number>(0);
+  const authEpochRef = useRef<number>(0);
 
   const applyTheme = (t: 'light' | 'dark' | 'system') => {
     setThemeState(t);
@@ -144,6 +145,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const hydratePayload = (data: any) => {
+    authEpochRef.current += 1;
     if (data.token) setAuthToken(data.token);
     writeSessionHint(Boolean(data?.user));
     const superAdminFlag = Boolean(data.isSuperAdmin || data.user?.email?.toLowerCase() === 'admin@easyfirms.in');
@@ -166,10 +168,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const refreshMe = async () => {
+    const startEpoch = authEpochRef.current;
     try {
       const data = await api.get('/auth/me');
+      if (authEpochRef.current !== startEpoch) return;
       hydratePayload(data);
     } catch {
+      if (authEpochRef.current !== startEpoch) return;
       writeSessionHint(false);
       setAuthToken(null);
       setUser(null);
@@ -189,6 +194,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
     const onUnauthorized = () => {
+      authEpochRef.current += 1;
       writeSessionHint(false);
       setAuthToken(null);
       setUser(null);
@@ -272,12 +278,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id, isSuperAdmin]);
 
   const login = async (identifier: string, password: string, acceptedTerms = true) => {
+    authEpochRef.current += 1;
     const data = await api.post('/auth/login', { identifier, password, acceptedTerms });
     const superAdminFlag = hydratePayload(data);
     return { isSuperAdmin: superAdminFlag };
   };
 
   const claimSuperAdmin = async (password: string) => {
+    authEpochRef.current += 1;
     const data = await api.post('/auth/superadmin-claim', { email: 'admin@easyfirms.in', password, acceptedTerms: true });
     hydratePayload(data);
   };
@@ -291,16 +299,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const verifyRegisterOtp = async (payload: { verificationId: string; email: string; otp: string }) => {
+    authEpochRef.current += 1;
     const data = await api.post('/auth/register/verify-otp', payload);
     hydratePayload(data);
   };
 
   const register = async (payload: Record<string, any>) => {
+    authEpochRef.current += 1;
     const data = await api.post('/auth/register', payload);
     hydratePayload(data);
   };
 
   const logout = async () => {
+    authEpochRef.current += 1;
     await api.post('/auth/logout').catch(() => undefined);
     writeSessionHint(false);
     setAuthToken(null);
@@ -311,6 +322,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const switchFirm = async (firmId: string) => {
+    authEpochRef.current += 1;
     const data = await api.post('/auth/switch-firm', { firmId });
     hydratePayload(data);
   };

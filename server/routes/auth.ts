@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { Router, type Request, type Response } from 'express';
 import { db, uid } from '../db';
-import { hashPassword, hashToken, verifyPassword } from '../crypto';
+import { hashPassword, hashTokenDeterministic, issueSignedSessionToken, verifyPassword } from '../crypto';
 import { seedFirmDefaults } from '../seed';
 import {
   buildSessionCookieOptions,
@@ -34,7 +34,7 @@ import { runSignupPromotionalAutomations } from '../promoAutomation';
 
 async function flushAuthSessionToCloud(reason: string): Promise<void> {
   if (!hasConfiguredCloudTargets()) return;
-  await commitCloudDatabaseSnapshot({ reason }).catch(() => null);
+  await commitCloudDatabaseSnapshot({ reason, skipVaultSync: true }).catch(() => null);
 }
 
 const router = Router();
@@ -67,12 +67,22 @@ function maskEmailAddress(email: string): string {
 }
 
 function issueSession(userId: string, firmId: string, req: Request, res: Response, isSuperAdmin = false): { token: string; expiresAt: string } {
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(rawToken);
+  const sessionId = uid('ses');
+  const nowMs = Date.now();
   const ttlMs = isSuperAdmin ? SUPERADMIN_SESSION_MS : STANDARD_SESSION_MS;
-  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  const expMs = nowMs + ttlMs;
+  const expiresAt = new Date(expMs).toISOString();
+  const rawToken = issueSignedSessionToken({
+    sid: sessionId,
+    uid: userId,
+    fid: firmId,
+    iat: nowMs,
+    exp: expMs,
+    sa: isSuperAdmin ? 1 : 0,
+  });
+  const tokenHash = hashTokenDeterministic(rawToken);
   db.prepare('INSERT INTO sessions (id, user_id, firm_id, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)').run(
-    uid('ses'),
+    sessionId,
     userId,
     firmId,
     tokenHash,
@@ -906,6 +916,16 @@ router.post('/auth/session-keepalive', requireAuth, (req, res) => {
 
 router.post('/auth/logout', requireAuth, async (req, res) => {
   db.prepare('DELETE FROM sessions WHERE id = ?').run(req.auth!.sessionId);
+  try {
+    db.prepare(
+      "INSERT OR REPLACE INTO platform_secrets_meta (key, value, updated_at) VALUES (?, ?, datetime('now'))"
+    ).run(`revoked_sid:${req.auth!.sessionId}`, String(Date.now()));
+    db.prepare(
+      "DELETE FROM platform_secrets_meta WHERE key LIKE 'revoked_sid:%' AND updated_at < datetime('now', '-8 days')"
+    ).run();
+  } catch {
+    // non-blocking revocation record
+  }
   res.clearCookie('ef_session', buildSessionCookieOptions(req));
   await flushAuthSessionToCloud('logout');
   return res.json({ ok: true });

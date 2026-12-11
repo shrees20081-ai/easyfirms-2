@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { db, uid } from './db';
-import { hashToken } from './crypto';
+import { getAcceptedTokenHashes, hashTokenDeterministic, verifySignedSessionToken } from './crypto';
 import { hasConfiguredCloudTargets, hydrateSessionsOrDbFromCloudOnMiss } from './cloudPersistence';
 
 export const SUPERADMIN_EMAIL = 'admin@easyfirms.in';
@@ -155,7 +155,8 @@ const SUPERADMIN_FULL_PERMS: Record<string, Record<string, boolean>> = {
 };
 
 export function authenticateToken(rawToken: string, options?: { slideSuperAdmin?: boolean }): AuthContext | null {
-  const tokenHash = hashToken(rawToken);
+  const hashes = getAcceptedTokenHashes(rawToken);
+  const placeholders = hashes.map(() => '?').join(', ');
   const row = db
     .prepare(
       `SELECT s.id as session_id, s.user_id, s.firm_id, s.expires_at,
@@ -165,11 +166,72 @@ export function authenticateToken(rawToken: string, options?: { slideSuperAdmin?
        JOIN users u ON u.id = s.user_id
        JOIN firms f ON f.id = s.firm_id
        LEFT JOIN firm_memberships fm ON fm.user_id = s.user_id AND fm.firm_id = s.firm_id
-       WHERE s.token_hash = ?`
+       WHERE s.token_hash IN (${placeholders})
+       LIMIT 1`
     )
-    .get(tokenHash) as any;
+    .get(...hashes) as any;
 
-  if (!row) return null;
+  if (!row) {
+    // Fallback for multi-container serverless requests where DB snapshot replication is still catching up
+    const signed = verifySignedSessionToken(rawToken);
+    if (!signed) return null;
+    const revokedRow = db
+      .prepare('SELECT value FROM platform_secrets_meta WHERE key = ?')
+      .get(`revoked_sid:${signed.sid}`) as { value?: string } | undefined;
+    if (revokedRow) return null;
+
+    const userRow = db
+      .prepare('SELECT id, full_name, short_name, email FROM users WHERE id = ?')
+      .get(signed.uid) as any;
+    const firmRow = db.prepare('SELECT id FROM firms WHERE id = ?').get(signed.fid) as any;
+    if (!userRow || !firmRow) return null;
+
+    const isSuperAdminSigned = String(userRow.email || '').trim().toLowerCase() === SUPERADMIN_EMAIL;
+    const membershipRow = db
+      .prepare('SELECT role, permissions_json, status FROM firm_memberships WHERE user_id = ? AND firm_id = ?')
+      .get(signed.uid, signed.fid) as any;
+    if (!isSuperAdminSigned && membershipRow?.status !== 'Active') return null;
+
+    let sessionExpiresAt = new Date(signed.exp).toISOString();
+    if (isSuperAdminSigned && options?.slideSuperAdmin !== false) {
+      sessionExpiresAt = new Date(Date.now() + SUPERADMIN_SESSION_MS).toISOString();
+    }
+    try {
+      db.prepare('INSERT OR IGNORE INTO sessions (id, user_id, firm_id, token_hash, expires_at) VALUES (?, ?, ?, ?, ?)').run(
+        signed.sid,
+        signed.uid,
+        signed.fid,
+        hashTokenDeterministic(rawToken),
+        sessionExpiresAt
+      );
+    } catch {
+      // non-blocking cache insert
+    }
+
+    let permissions: Record<string, Record<string, boolean>> = {};
+    if (isSuperAdminSigned) {
+      permissions = SUPERADMIN_FULL_PERMS;
+    } else {
+      try {
+        permissions = JSON.parse(membershipRow?.permissions_json || '{}');
+      } catch {
+        permissions = {};
+      }
+    }
+
+    return {
+      userId: userRow.id,
+      firmId: firmRow.id,
+      role: isSuperAdminSigned ? 'Super Admin' : membershipRow?.role || 'Employee',
+      isSuperAdmin: isSuperAdminSigned,
+      fullName: userRow.full_name,
+      shortName: userRow.short_name,
+      email: userRow.email,
+      permissions,
+      sessionId: signed.sid,
+      sessionExpiresAt,
+    };
+  }
   const isSuperAdmin = String(row.email || '').trim().toLowerCase() === SUPERADMIN_EMAIL;
   if (!isSuperAdmin && row.status !== 'Active') return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) {
@@ -217,7 +279,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const passive = req.headers['x-session-passive'] === '1';
     let ctx = authenticateToken(token, { slideSuperAdmin: !passive });
     if (!ctx && hasConfiguredCloudTargets()) {
-      const refreshed = await hydrateSessionsOrDbFromCloudOnMiss().catch(() => false);
+      const refreshed = await hydrateSessionsOrDbFromCloudOnMiss(getAcceptedTokenHashes(token)).catch(() => false);
       if (refreshed) {
         ctx = authenticateToken(token, { slideSuperAdmin: !passive });
       }

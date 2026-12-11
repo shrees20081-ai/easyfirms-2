@@ -831,7 +831,20 @@ export async function refreshPlatformSecretsFromCloudIfStale(maxAgeMs = 1500): P
 let inFlightSessionMissHydrate: Promise<boolean> | null = null;
 let lastSessionMissHydrateMs = 0;
 
-export async function hydrateSessionsOrDbFromCloudOnMiss(): Promise<boolean> {
+function hasAnyTokenHashInLocalSessions(hashes?: string[]): boolean {
+  if (!Array.isArray(hashes) || hashes.length === 0) return true;
+  try {
+    const placeholders = hashes.map(() => '?').join(', ');
+    const found = db
+      .prepare(`SELECT id FROM sessions WHERE token_hash IN (${placeholders}) LIMIT 1`)
+      .get(...hashes);
+    return Boolean(found);
+  } catch {
+    return false;
+  }
+}
+
+export async function hydrateSessionsOrDbFromCloudOnMiss(expectedTokenHashes?: string[]): Promise<boolean> {
   const isServerless =
     process.env.EASYFIRMS_NO_LISTEN === '1' ||
     Boolean(process.env.NETLIFY) ||
@@ -839,16 +852,21 @@ export async function hydrateSessionsOrDbFromCloudOnMiss(): Promise<boolean> {
     isNetlifyBlobsEnvironmentReady(resolveNetlifyBlobCredsSafe());
   if (!isServerless) return false;
 
+  const hasSpecificToken = Array.isArray(expectedTokenHashes) && expectedTokenHashes.length > 0;
   const now = Date.now();
-  if (!inFlightSessionMissHydrate && now - lastSessionMissHydrateMs < 1000) {
+  if (!hasSpecificToken && !inFlightSessionMissHydrate && now - lastSessionMissHydrateMs < 1000) {
     return false;
   }
   if (inFlightSessionMissHydrate) {
-    return inFlightSessionMissHydrate;
+    const firstResult = await inFlightSessionMissHydrate;
+    if (!hasSpecificToken || hasAnyTokenHashInLocalSessions(expectedTokenHashes)) {
+      return firstResult;
+    }
   }
 
   inFlightSessionMissHydrate = (async () => {
     lastSessionMissHydrateMs = Date.now();
+    let hydratedAny = false;
     try {
       const netlifyCreds = resolveNetlifyBlobCredsSafe();
       if (isNetlifyBlobsEnvironmentReady(netlifyCreds)) {
@@ -859,7 +877,10 @@ export async function hydrateSessionsOrDbFromCloudOnMiss(): Promise<boolean> {
           initDatabase();
           await hydratePlatformSecretsFromCloud();
           applyPersistedSessionSecretFromDb();
-          return true;
+          hydratedAny = true;
+          if (!hasSpecificToken || hasAnyTokenHashInLocalSessions(expectedTokenHashes)) {
+            return true;
+          }
         }
       }
 
@@ -877,15 +898,18 @@ export async function hydrateSessionsOrDbFromCloudOnMiss(): Promise<boolean> {
           initDatabase();
           await hydratePlatformSecretsFromCloud();
           applyPersistedSessionSecretFromDb();
-          return true;
+          hydratedAny = true;
+          if (!hasSpecificToken || hasAnyTokenHashInLocalSessions(expectedTokenHashes)) {
+            return true;
+          }
         }
       }
 
       await hydratePlatformSecretsFromCloud();
       applyPersistedSessionSecretFromDb();
-      return false;
+      return hydratedAny;
     } catch {
-      return false;
+      return hydratedAny;
     }
   })().finally(() => {
     inFlightSessionMissHydrate = null;
@@ -1087,6 +1111,7 @@ let queuedCommitRequested = false;
 async function executeCloudDatabaseSnapshot(options?: {
   reason?: string;
   forceCloudflareFailover?: boolean;
+  skipVaultSync?: boolean;
 }): Promise<CloudPersistenceSnapshotResult> {
   ensurePersistedSessionSecretInDb();
   const rawBuf = exportDatabaseBuffer();
@@ -1132,12 +1157,14 @@ async function executeCloudDatabaseSnapshot(options?: {
       const putRes = await putRemoteS3Object(MASTER_DB_GZ_KEY, gzBuf, 'application/gzip', cfg);
       if (putRes.ok) {
         updateIntegrationKeyState(cfg.id, 'Connected', true, '', gzBuf.length);
-        // Re-mirror updated DB buffer (with new used_bytes/status) to Netlify Blobs when available
-        if (isNetlifyBlobsEnvironmentReady(netlifyCreds)) {
-          const updatedGz = zlib.gzipSync(exportDatabaseBuffer(), { level: 6 });
-          await putNetlifyBlob(MASTER_DB_GZ_KEY, updatedGz, netlifyCreds).catch(() => null);
+        // Re-mirror updated DB buffer (with new used_bytes/status) only when vault/key metadata also syncs
+        if (!options?.skipVaultSync) {
+          if (isNetlifyBlobsEnvironmentReady(netlifyCreds)) {
+            const updatedGz = zlib.gzipSync(exportDatabaseBuffer(), { level: 6 });
+            await putNetlifyBlob(MASTER_DB_GZ_KEY, updatedGz, netlifyCreds).catch(() => null);
+          }
+          await syncPlatformSecretsToCloudVaultDetailed();
         }
-        await syncPlatformSecretsToCloudVaultDetailed();
         runtimeState.lastSyncedAt = new Date().toISOString();
         runtimeState.lastSyncTarget = netlifyBlobsSynced
           ? `TrigisAPI · ${cfg.label || cfg.bucket} + Netlify Blobs`
@@ -1256,7 +1283,9 @@ async function executeCloudDatabaseSnapshot(options?: {
 
   // Step 3: If Netlify Blobs succeeded without external Trigis/R2/D1 targets (or while external targets are unreachable), persistence is still strong!
   if (netlifyBlobsSynced) {
-    await syncPlatformSecretsToCloudVaultDetailed();
+    if (!options?.skipVaultSync) {
+      await syncPlatformSecretsToCloudVaultDetailed();
+    }
     runtimeState.lastSyncedAt = new Date().toISOString();
     runtimeState.lastSyncTarget = 'Netlify Blobs (Strong Vault)';
     runtimeState.lastSyncBytes = gzBuf.length;
@@ -1297,6 +1326,7 @@ async function executeCloudDatabaseSnapshot(options?: {
 export async function commitCloudDatabaseSnapshot(options?: {
   reason?: string;
   forceCloudflareFailover?: boolean;
+  skipVaultSync?: boolean;
 }): Promise<CloudPersistenceSnapshotResult> {
   if (inFlightCommit) {
     queuedCommitRequested = true;

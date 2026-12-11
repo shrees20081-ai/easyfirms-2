@@ -54,6 +54,85 @@ export function hashToken(token: string): string {
   return crypto.createHmac('sha256', getSessionSecret()).update(token).digest('hex');
 }
 
+export function hashTokenDeterministic(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function getAcceptedTokenHashes(token: string): string[] {
+  const hmacHash = hashToken(token);
+  const detHash = hashTokenDeterministic(token);
+  return hmacHash === detHash ? [detHash] : [detHash, hmacHash];
+}
+
+export interface SignedSessionClaims {
+  sid: string;
+  uid: string;
+  fid: string;
+  iat: number;
+  exp: number;
+  sa: 0 | 1;
+}
+
+function getSigningSecretCandidates(): string[] {
+  const raw = [
+    process.env.SESSION_SECRET?.trim(),
+    runtimePersistedSessionSecret,
+    process.env.CREDENTIAL_ENCRYPTION_KEY?.trim(),
+    EPHEMERAL_SESSION_SECRET,
+  ].filter((v): v is string => Boolean(v));
+  return Array.from(new Set(raw));
+}
+
+export function issueSignedSessionToken(claims: SignedSessionClaims): string {
+  const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sigB64 = crypto.createHmac('sha256', getSessionSecret()).update(payloadB64).digest('base64url');
+  return `ef2.${payloadB64}.${sigB64}`;
+}
+
+export function verifySignedSessionToken(token: string): SignedSessionClaims | null {
+  if (!token || !token.startsWith('ef2.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  let actualSigBuf: Buffer;
+  try {
+    actualSigBuf = Buffer.from(sigB64, 'base64url');
+  } catch {
+    return null;
+  }
+  if (actualSigBuf.length === 0) return null;
+
+  let signatureValid = false;
+  for (const secret of getSigningSecretCandidates()) {
+    const expected = crypto.createHmac('sha256', secret).update(payloadB64).digest();
+    if (expected.length === actualSigBuf.length && crypto.timingSafeEqual(expected, actualSigBuf)) {
+      signatureValid = true;
+      break;
+    }
+  }
+  if (!signatureValid) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<SignedSessionClaims>;
+    if (!parsed?.sid || !parsed?.uid || !parsed?.fid || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (parsed.exp <= Date.now()) return null;
+    return {
+      sid: String(parsed.sid),
+      uid: String(parsed.uid),
+      fid: String(parsed.fid),
+      iat: Number(parsed.iat || 0),
+      exp: Number(parsed.exp),
+      sa: parsed.sa === 1 ? 1 : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function encryptSensitive(plainText: string): string {
   if (!plainText) return '';
   const iv = crypto.randomBytes(12);
